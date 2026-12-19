@@ -265,6 +265,12 @@ func checkMount(targetPath string) (bool, error) {
 				return false, err
 			}
 			notMnt = true
+		} else if mount.IsCorruptedMnt(err) {
+			glog.Warningf("Corrupted mount point detected at %s (%v), unmounting", targetPath, err)
+			if unmountErr := mounter.Unmount(targetPath); unmountErr != nil {
+				return false, unmountErr
+			}
+			notMnt = true
 		} else {
 			return false, err
 		}
