@@ -72,7 +72,49 @@ func fuseMount(path string, command string, args []string, envs []string) error 
 }
 
 func Unmount(path string) error {
-	if err := mount.New("").Unmount(path); err != nil {
+	m := mount.New("")
+	exists, err := mount.PathExists(path)
+	if !exists && err == nil {
+		glog.Warningf("Path %s does not exist, skipping unmount", path)
+		return nil
+	}
+	corrupted := mount.IsCorruptedMnt(err)
+	if err != nil && !corrupted {
+		return err
+	}
+	if !corrupted {
+		notMnt, err := mount.IsNotMountPoint(m, path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				glog.Warningf("Path %s disappeared before unmount, skipping", path)
+				return nil
+			}
+			if !mount.IsCorruptedMnt(err) {
+				return err
+			}
+			corrupted = true
+		} else if notMnt {
+			glog.Warningf("Path %s is not a mount point, skipping unmount", path)
+			return nil
+		}
+	}
+	if corrupted {
+		glog.Warningf("Corrupted mount point detected at %s, attempting unmount", path)
+	}
+	if err := m.Unmount(path); err != nil {
+		if corrupted {
+			glog.Warningf("Regular unmount failed for corrupted mount %s (%v), trying lazy unmount", path, err)
+			if out, lazyErr := exec.Command("umount", "-l", path).CombinedOutput(); lazyErr == nil {
+				return nil
+			} else {
+				glog.Errorf("Lazy unmount failed for %s: %v (output: %s)", path, lazyErr, string(out))
+			}
+		}
+		// Handle race where mount disappeared between check and unmount
+		notMnt, checkErr := mount.IsNotMountPoint(m, path)
+		if (checkErr == nil && notMnt) || os.IsNotExist(checkErr) {
+			return nil
+		}
 		return err
 	}
 	return nil
@@ -112,7 +154,7 @@ func SystemdUnmount(volumeID string) (bool, error) {
 }
 
 func FuseUnmount(path string) error {
-	if err := mount.New("").Unmount(path); err != nil {
+	if err := Unmount(path); err != nil {
 		return err
 	}
 	// as fuse quits immediately, we will try to wait until the process is done
